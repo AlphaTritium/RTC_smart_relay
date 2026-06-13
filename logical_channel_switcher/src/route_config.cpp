@@ -9,7 +9,7 @@ namespace logical_channel_switcher
 namespace
 {
 
-// Required YAML key.
+// 必填 YAML 字段。
 const YAML::Node require_node(const YAML::Node & node, const std::string & key)
 {
   const YAML::Node value = node[key];
@@ -22,7 +22,7 @@ const YAML::Node require_node(const YAML::Node & node, const std::string & key)
 std::string require_string(const YAML::Node & node, const std::string & key)
 {
   const YAML::Node value = require_node(node, key);
-  // Must be scalar text.
+  // 必须是文本。
   if (!value.IsScalar()) {
     throw std::runtime_error("field must be a string: " + key);
   }
@@ -36,7 +36,7 @@ std::string require_string(const YAML::Node & node, const std::string & key)
 std::map<std::string, std::string> require_string_map(const YAML::Node & node, const std::string & key)
 {
   const YAML::Node value = require_node(node, key);
-  // Must contain at least one mode -> topic entry.
+  // 至少包含一个 模式 -> topic。
   if (!value.IsMap() || value.size() == 0) {
     throw std::runtime_error("field must be a non-empty map: " + key);
   }
@@ -63,7 +63,7 @@ int optional_positive_int(const YAML::Node & node, const std::string & key, cons
 
 TopicRoute parse_topic_route(const YAML::Node & node)
 {
-  // One input socket plus mode -> output topics.
+  // 一个输入口，加一组 模式 -> 输出口。
   if (!node.IsMap()) {
     throw std::runtime_error("topic route entries must be maps");
   }
@@ -81,7 +81,7 @@ TopicRoute parse_topic_route(const YAML::Node & node)
 
 ActionRoute parse_action_route(const YAML::Node & node)
 {
-  // Metadata only. Action proxying is not implemented.
+  // 仅解析元数据；当前不代理 action。
   if (!node.IsMap()) {
     throw std::runtime_error("action route entries must be maps");
   }
@@ -94,13 +94,13 @@ ActionRoute parse_action_route(const YAML::Node & node)
   return route;
 }
 
-}  // namespace
+}  // 匿名命名空间
 
 SwitcherConfig load_config(const std::string & path)
 {
   YAML::Node root = YAML::LoadFile(path);
 
-  // Accept namespaced or raw config.
+  // 支持带命名空间或裸配置。
   if (root["logical_channel_switcher"]) {
     root = root["logical_channel_switcher"];
   }
@@ -124,7 +124,7 @@ SwitcherConfig load_config(const std::string & path)
 
   const YAML::Node topics = root["topics"];
   if (topics) {
-    // Topic route list.
+    // topic 路由列表。
     if (!topics.IsSequence()) {
       throw std::runtime_error("topics must be a sequence");
     }
@@ -135,7 +135,7 @@ SwitcherConfig load_config(const std::string & path)
 
   const YAML::Node actions = root["actions"];
   if (actions) {
-    // Planned action route list.
+    // action 占位列表。
     if (!actions.IsSequence()) {
       throw std::runtime_error("actions must be a sequence");
     }
@@ -147,4 +147,4 @@ SwitcherConfig load_config(const std::string & path)
   return config;
 }
 
-}  // namespace logical_channel_switcher
+}  // 命名空间 logical_channel_switcher

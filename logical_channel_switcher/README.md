@@ -1,43 +1,104 @@
 # Logical Channel Switcher
 
-`logical_channel_switcher` is a C++ ROS 2 routing node.
+![ROS2](https://img.shields.io/badge/ROS2-Humble-blue)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange)
+![License](https://img.shields.io/badge/License-Apache%202.0-green)
 
-Think of it as a smart relay:
+## 项目简介
 
-- Data arrives on input topics.
-- The control topic carries the relay state: `track`, `place`, or `restore`.
-- The YAML file defines which relay contacts are connected in each state.
-- The switcher reads the current state and forwards each message to the matching output topic.
-- If that input has no output in the current state, the message is blocked.
+`logical_channel_switcher` 是一个 C++ ROS2 逻辑通道切换节点。
 
-This package does not decide when the robot has reached the placement target. It only routes commands after another node, such as a behavior tree or state machine, makes that decision.
+它像一个“智能继电器”：
 
-## Requirements
+- BT / 决策节点向输入 topic 发布命令。
+- 控制 topic 发布当前模式，例如 `track`、`place`、`restore`。
+- YAML 路由表定义每个模式下哪些输入接到哪些输出。
+- 切换器根据当前模式转发消息。
+- 当前模式没有对应输出时，消息会被丢弃。
 
-- ROS 2 Humble or compatible ROS 2 distro.
-- `rclcpp`
-- `std_msgs`
-- `geometry_msgs` for the sample config.
-- `yaml-cpp`
-- `auto_serial_bridge` when testing real or loopback serial output.
+本包不判断“是否到达目标点”，也不直接控制串口。它只根据另一个 ROS 数据通道给出的状态，切换 ROS topic 的信息流向。
 
-Install common dependencies:
+典型链路：
+
+```text
+BT / 决策节点
+  -> logical_channel_switcher 输入 topic
+  -> logical_channel_switcher 当前模式对应输出 topic
+  -> auto_serial_bridge sub_topic
+  -> 串口
+  -> STM 下位机
+```
+
+核心规则：
+
+```text
+logical_channel_switcher 的输出 topic == auto_serial_bridge 的 sub_topic
+```
+
+## 项目结构
+
+```text
+logical_channel_switcher/
+├── config/
+│   └── channel_routes.yaml          # 路由表：状态、输入 topic、输出 topic
+├── include/logical_channel_switcher/
+│   ├── logical_channel_switcher.hpp # 节点类定义
+│   └── route_config.hpp             # YAML 配置结构体
+├── launch/
+│   └── channel_switcher.launch.py   # 启动文件
+├── src/
+│   ├── channel_switcher_main.cpp    # main 入口
+│   ├── logical_channel_switcher.cpp # ROS 输入/输出口和转发逻辑
+│   └── route_config.cpp             # YAML 解析和校验
+└── test/
+    └── test_route_config.cpp        # 配置解析测试
+```
+
+## 1. 安装依赖
+
+在 Ubuntu 22.04 / ROS2 Humble 下执行：
 
 ```bash
+sudo apt update
 sudo apt install ros-humble-rclcpp ros-humble-std-msgs ros-humble-geometry-msgs libyaml-cpp-dev
 ```
 
-## Run
-
-From the workspace root:
+确认 ROS 环境可用：
 
 ```bash
-colcon build --packages-select logical_channel_switcher --symlink-install
-source install/setup.bash
-ros2 launch logical_channel_switcher channel_switcher.launch.py
+source /opt/ros/humble/setup.bash
+ros2 --help
 ```
 
-Drive the state by hand:
+如果要完整连接下位机，还需要先准备 `auto_serial_bridge`。它已经在本工作空间中。
+
+## 2. 配置逻辑通道
+
+编辑：
+
+```bash
+nano logical_channel_switcher/config/channel_routes.yaml
+```
+
+默认配置包含三类状态：
+
+```yaml
+initial_mode: track
+```
+
+- `track`：连续发送运动命令。
+- `place`：触发放置动作。
+- `restore`：放置后恢复初始状态。
+
+控制输入口：
+
+```yaml
+control_topic: /placement/channel_state
+control_type: std_msgs/msg/String
+control_field: data
+```
+
+BT 或状态机需要向该 topic 发布字符串：
 
 ```bash
 ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: track}" --once
@@ -45,136 +106,56 @@ ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: place}" --on
 ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: restore}" --once
 ```
 
-## Where To Change Things
-
-Add a new BT command:
-
-1. Add a new item under `topics`.
-2. Set `msg_type` to the ROS type.
-3. Set `input_topic` to the BT output.
-4. Add output topics under the modes that should deliver it.
-
-Add a new state:
-
-1. Add the state name as a key under one or more `outputs`.
-2. Publish that same string on `control_topic`.
-
-Connect to the slave device:
-
-1. Choose the output topic in `outputs`.
-2. Make `auto_serial_bridge/config/protocol.yaml` use that topic as a `sub_topic` for a `tx` or `both` message.
-3. Rebuild `auto_serial_bridge` if its protocol YAML changed.
-
-Change queue behavior:
-
-1. Use `default_qos_depth` for all routes.
-2. Use `topics[*].qos_depth` when one route needs a different queue.
-
-Make state handling stricter:
-
-1. Set `reject_unknown_modes: true`.
-2. Keep `fallback_mode` empty if unknown states should be ignored.
-3. Set `fallback_mode` if unknown states should return to a safe mode.
-
-## How It Works
-
-At startup:
-
-1. `channel_switcher.launch.py` starts the C++ executable.
-2. The launch file passes `config/channel_routes.yaml` as `config_file`.
-3. `route_config.cpp` parses the YAML into `SwitcherConfig`.
-4. `LogicalChannelSwitcher` stores `initial_mode` as the active mode.
-5. It creates one state subscription on `control_topic`.
-6. It creates one input subscription per `topics[*].input_topic`.
-7. It creates one output publisher per `topics[*].outputs` entry.
-
-At runtime:
-
-1. The BT publishes a state string to `/placement/channel_state`.
-2. `on_control_message()` updates `active_mode_`.
-3. The BT publishes a command message to an input topic.
-4. `on_routed_message()` looks up the current mode in that route's `outputs`.
-5. If it finds a matching output, it publishes the same serialized message bytes to that topic.
-6. If it does not find a matching output, it drops the message.
-
-Example with the default config:
-
-- Active mode is `track`.
-- BT publishes `geometry_msgs/msg/Twist` to `/behavior_tree/slave_motion_cmd`.
-- The route `slave_motion_command` has `track: /cmd_vel`.
-- The switcher forwards the Twist to `/cmd_vel`.
-- `auto_serial_bridge` should subscribe to `/cmd_vel` if its protocol YAML maps that topic to the STM board.
-
-Placement example:
-
-- BT changes state to `place`.
-- BT publishes `std_msgs/msg/Bool` to `/behavior_tree/place_trigger`.
-- The route `placement_trigger` has `place: /slave_place_trigger`.
-- The switcher forwards the Bool to `/slave_place_trigger`.
-
-Restore example:
-
-- BT changes state to `restore`.
-- BT publishes `geometry_msgs/msg/Twist` to `/behavior_tree/slave_motion_cmd`.
-- The same input route now sends the Twist to `/slave_restore_cmd_vel`.
-
-## Complete The Connection With auto_serial_bridge
-
-The switcher only moves ROS messages between ROS topics. `auto_serial_bridge`
-takes a ROS topic and turns it into serial packets for the slave STM board.
-
-The connection is:
-
-```text
-BT / decision node
-  -> logical_channel_switcher input_topic
-  -> logical_channel_switcher outputs[active_mode]
-  -> auto_serial_bridge sub_topic
-  -> serial port
-  -> STM slave board
-```
-
-The important rule:
-
-```text
-logical_channel_switcher output topic == auto_serial_bridge sub_topic
-```
-
-Default example:
+运动命令路由：
 
 ```yaml
-# logical_channel_switcher/config/channel_routes.yaml
-outputs:
-  track: /cmd_vel
+- name: slave_motion_command
+  msg_type: geometry_msgs/msg/Twist
+  input_topic: /behavior_tree/slave_motion_cmd
+  outputs:
+    track: /cmd_vel
+    restore: /slave_restore_cmd_vel
 ```
+
+含义：
+
+- BT 向 `/behavior_tree/slave_motion_cmd` 发布 `Twist`。
+- 当前模式是 `track` 时，转发到 `/cmd_vel`。
+- 当前模式是 `restore` 时，转发到 `/slave_restore_cmd_vel`。
+- 当前模式是 `place` 时，该路由没有输出，消息被丢弃。
+
+放置触发路由：
 
 ```yaml
-# auto_serial_bridge/config/protocol.yaml
-messages:
-  - name: "CmdVel"
-    direction: "tx"
-    sub_topic: "/cmd_vel"
-    ros_msg: "geometry_msgs/msg/Twist"
+- name: placement_trigger
+  msg_type: std_msgs/msg/Bool
+  input_topic: /behavior_tree/place_trigger
+  outputs:
+    place: /slave_place_trigger
 ```
 
-Here the switcher forwards a `Twist` to `/cmd_vel`, and
-`auto_serial_bridge` listens to `/cmd_vel` and packs it into a serial frame.
+含义：
 
-### Bridge Setup
+- BT 向 `/behavior_tree/place_trigger` 发布 `Bool`。
+- 只有当前模式是 `place` 时，才转发到 `/slave_place_trigger`。
 
-`auto_serial_bridge` requires a real local protocol file:
+## 3. 连接 auto_serial_bridge
+
+`logical_channel_switcher` 只负责 ROS topic 间转发。`auto_serial_bridge` 负责把 ROS topic 打包成串口协议帧。
+
+先准备 bridge 协议文件：
 
 ```bash
 cp auto_serial_bridge/config/protocol-sample.yaml auto_serial_bridge/config/protocol.yaml
 ```
 
-Edit:
+编辑：
 
-```text
-auto_serial_bridge/config/protocol.yaml
+```bash
+nano auto_serial_bridge/config/protocol.yaml
 ```
 
-Set the serial port:
+设置串口：
 
 ```yaml
 serial_controller:
@@ -183,10 +164,59 @@ serial_controller:
     baudrate: 115200
 ```
 
-Set or add `messages` entries whose `sub_topic` values match the switcher
-outputs.
+如果你的设备不是 `/dev/ttyACM0`，先查看串口设备：
 
-For the default switcher routes, the bridge needs TX messages like these:
+```bash
+ls /dev/ttyACM* /dev/ttyUSB*
+```
+
+如果没有权限，临时加权限：
+
+```bash
+sudo chmod a+rw /dev/ttyACM0
+```
+
+更推荐使用 `auto_serial_bridge` 自带 udev 脚本：
+
+```bash
+cd auto_serial_bridge/scripts
+sudo ./auto_udev.sh
+cd ../..
+```
+
+然后插拔一次串口设备。
+
+### 3.1 匹配 topic
+
+必须保证：
+
+```text
+switcher 输出 topic == bridge sub_topic
+```
+
+例如 switcher 中：
+
+```yaml
+outputs:
+  track: /cmd_vel
+```
+
+bridge 中需要：
+
+```yaml
+messages:
+  - name: "CmdVel"
+    id: 0x01
+    direction: "tx"
+    sub_topic: "/cmd_vel"
+    ros_msg: "geometry_msgs/msg/Twist"
+    fields:
+      - { proto: "linear_x",  type: "f32", ros: "linear.x" }
+      - { proto: "linear_y",  type: "f32", ros: "linear.y" }
+      - { proto: "angular_z", type: "f32", ros: "angular.z" }
+```
+
+如果要把默认三个输出都接到下位机，bridge 的 `messages` 中需要类似配置：
 
 ```yaml
 messages:
@@ -219,159 +249,368 @@ messages:
       - { proto: "place", type: "u8", ros: "data" }
 ```
 
-Use IDs that do not conflict with other bridge messages. The exact packet fields
-must match what the STM firmware expects.
+注意：
 
-### Build Both Packages
+- `id` 不能和其他消息冲突。
+- `fields` 必须和下位机固件协议一致。
+- 修改 `auto_serial_bridge/config/protocol.yaml` 后必须重新编译 bridge。
 
-When `auto_serial_bridge/config/protocol.yaml` changes, rebuild the bridge. Its
-protocol code is generated at build time.
+## 4. 编译
+
+在工作空间根目录执行：
 
 ```bash
+source /opt/ros/humble/setup.bash
 colcon build --packages-select auto_serial_bridge logical_channel_switcher --symlink-install
 source install/setup.bash
 ```
 
-### Run Both Nodes
+如果只改了 switcher：
 
-Terminal 1:
+```bash
+colcon build --packages-select logical_channel_switcher --symlink-install
+source install/setup.bash
+```
+
+如果改了 `auto_serial_bridge/config/protocol.yaml`：
+
+```bash
+colcon build --packages-select auto_serial_bridge --symlink-install
+source install/setup.bash
+```
+
+## 5. 启动
+
+终端 1：启动串口桥。
 
 ```bash
 source install/setup.bash
 ros2 launch auto_serial_bridge serial_bridge_by_node.launch.py
 ```
 
-Terminal 2:
+终端 2：启动逻辑通道切换器。
 
 ```bash
 source install/setup.bash
 ros2 launch logical_channel_switcher channel_switcher.launch.py
 ```
 
-Terminal 3, manual smoke test:
+也可以只启动 switcher 做 topic 级测试：
 
 ```bash
+source install/setup.bash
+ros2 launch logical_channel_switcher channel_switcher.launch.py
+```
+
+## 6. 手动验证
+
+终端 3：监听输出。
+
+```bash
+source install/setup.bash
+ros2 topic echo /cmd_vel
+```
+
+终端 4：设置状态为 `track`。
+
+```bash
+source install/setup.bash
 ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: track}" --once
+```
+
+终端 4：发布运动命令。
+
+```bash
 ros2 topic pub /behavior_tree/slave_motion_cmd geometry_msgs/msg/Twist \
 "{linear: {x: 0.1, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}" --once
 ```
 
-Expected path:
+如果配置正确，终端 3 会看到 `/cmd_vel` 上出现该 `Twist`。
 
-```text
-/behavior_tree/slave_motion_cmd -> /cmd_vel -> auto_serial_bridge -> serial
-```
-
-### Debug The Connection
-
-Check that the switcher output exists:
+测试 `place`：
 
 ```bash
-ros2 topic echo /cmd_vel
+ros2 topic echo /slave_place_trigger
 ```
 
-Check that the bridge subscribes to it:
+另一个终端执行：
+
+```bash
+ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: place}" --once
+ros2 topic pub /behavior_tree/place_trigger std_msgs/msg/Bool "{data: true}" --once
+```
+
+测试 `restore`：
+
+```bash
+ros2 topic echo /slave_restore_cmd_vel
+```
+
+另一个终端执行：
+
+```bash
+ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: restore}" --once
+ros2 topic pub /behavior_tree/slave_motion_cmd geometry_msgs/msg/Twist \
+"{linear: {x: -0.1, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}" --once
+```
+
+## 7. 确认 bridge 已接上
+
+查看 `/cmd_vel` 的发布者和订阅者：
 
 ```bash
 ros2 topic info /cmd_vel
 ```
 
-You should see one publisher from the switcher and one subscriber from
-`auto_serial_bridge`.
+期望看到：
 
-If the bridge does not start:
+- 1 个 publisher：`logical_channel_switcher`
+- 1 个 subscriber：`auto_serial_bridge`
 
-- Confirm `auto_serial_bridge/config/protocol.yaml` exists before building.
-- Confirm the serial port path is correct.
-- Confirm the user has permission to access the serial device.
-- Confirm the STM firmware uses the generated protocol from
-  `auto_serial_bridge/mcu_output`.
-
-## Main Files
-
-- [config/channel_routes.yaml](/home/rc3/Desktop/kfs_placement_comm/logical_channel_switcher/config/channel_routes.yaml): edit routes, topics, states, QoS.
-- [src/route_config.cpp](/home/rc3/Desktop/kfs_placement_comm/logical_channel_switcher/src/route_config.cpp): YAML parsing and validation.
-- [src/logical_channel_switcher.cpp](/home/rc3/Desktop/kfs_placement_comm/logical_channel_switcher/src/logical_channel_switcher.cpp): ROS subscriptions, publishers, and routing.
-- [launch/channel_switcher.launch.py](/home/rc3/Desktop/kfs_placement_comm/logical_channel_switcher/launch/channel_switcher.launch.py): launch entry point.
-
-## YAML Fields
-
-Top-level fields:
-
-- `control_topic`: state topic. Default sample: `/placement/channel_state`.
-- `control_type`: currently must be `std_msgs/msg/String`.
-- `control_field`: currently must be `data`.
-- `initial_mode`: mode used before the first state message.
-- `default_qos_depth`: queue depth for control and routes without an override.
-- `reject_unknown_modes`: reject state strings that are not in any output map.
-- `fallback_mode`: mode to use when an unknown state arrives.
-
-Route fields:
-
-- `name`: route name for logs.
-- `msg_type`: ROS message type to forward.
-- `input_topic`: BT or decision-node topic.
-- `qos_depth`: optional queue depth for this route.
-- `outputs`: map of `mode: output_topic`.
-- `drop_unmatched_modes`: optional. If false, logs debug messages when a route receives data in a mode with no output.
-
-Action fields:
-
-- `actions` are placeholders only.
-- The node logs them but does not proxy ROS actions yet.
-
-## Why Generic Routing
-
-The switcher uses `rclcpp` generic publishers and subscriptions for command routes.
-
-That means it forwards serialized ROS message bytes. It does not need C++ code for every message type. A `Twist`, `Bool`, or future custom message can use the same routing code as long as:
-
-- `msg_type` is correct.
-- The input publisher and output subscriber use the same ROS message type.
-- The needed message package exists at runtime.
-
-The control topic is different. It is typed as `std_msgs/msg/String` because state switching should be simple to publish, inspect, and debug from the CLI.
-
-## Maintenance Notes
-
-If a message does not arrive:
-
-1. Check the active state:
-   ```bash
-   ros2 topic echo /placement/channel_state
-   ```
-2. Check the BT input topic:
-   ```bash
-   ros2 topic echo /behavior_tree/slave_motion_cmd
-   ```
-3. Check that the active state exists in that route's `outputs`.
-4. Check the output topic:
-   ```bash
-   ros2 topic echo /cmd_vel
-   ```
-5. Check that `msg_type` matches both sides.
-
-If the node does not start:
-
-- Check that `config_file` points to a real YAML file.
-- Check required fields: `control_topic`, `name`, `msg_type`, `input_topic`, `outputs`.
-- Check that `qos_depth` values are positive.
-
-## Test
+查看 topic 类型：
 
 ```bash
-colcon build --packages-select logical_channel_switcher --symlink-install
+ros2 topic type /cmd_vel
+```
+
+期望：
+
+```text
+geometry_msgs/msg/Twist
+```
+
+如果 bridge 开了 debug，可以观察串口桥日志是否有打包和发送行为。
+
+## 8. 自动测试
+
+当前包内测试主要验证 YAML 解析和必填字段校验。
+
+执行：
+
+```bash
 colcon test --packages-select logical_channel_switcher --event-handlers console_direct+
 ```
 
-## Suggested End-To-End Demo
+查看测试结果：
 
-Create a small `placement_loop_demo` package:
+```bash
+colcon test-result --verbose --test-result-base build/logical_channel_switcher/test_results
+```
 
-1. Fake BT node publishes states: `track -> place -> restore`.
-2. Fake BT publishes Twist commands on `/behavior_tree/slave_motion_cmd`.
-3. Fake BT publishes Bool trigger on `/behavior_tree/place_trigger`.
-4. Observer subscribes to `/cmd_vel`, `/slave_place_trigger`, and `/slave_restore_cmd_vel`.
-5. Test passes if each message appears only in the correct state.
+测试通过说明：
 
-This checks the full logic before the real behavior tree and STM board are ready.
+- `config/channel_routes.yaml` 能被正确读取。
+- 路由字段符合预期。
+- 缺少必填字段时会报错。
+
+它不等于完整硬件闭环测试。完整测试还需要启动 switcher、bridge、假 BT 发布器和串口环回或真实 STM。
+
+## 9. 常见修改
+
+### 添加新的 BT 命令
+
+编辑：
+
+```bash
+nano logical_channel_switcher/config/channel_routes.yaml
+```
+
+新增：
+
+```yaml
+- name: new_command
+  msg_type: std_msgs/msg/UInt32
+  input_topic: /behavior_tree/new_command
+  outputs:
+    track: /slave_new_command
+```
+
+如果该输出要发给下位机，还要在：
+
+```bash
+nano auto_serial_bridge/config/protocol.yaml
+```
+
+新增对应 `sub_topic: "/slave_new_command"` 的 `tx` 消息。
+
+重新编译：
+
+```bash
+colcon build --packages-select auto_serial_bridge logical_channel_switcher --symlink-install
+source install/setup.bash
+```
+
+### 添加新状态
+
+在 switcher YAML 的某个 `outputs` 下新增状态名：
+
+```yaml
+outputs:
+  track: /cmd_vel
+  fine_adjust: /fine_adjust_cmd_vel
+```
+
+运行时发布同名状态：
+
+```bash
+ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: fine_adjust}" --once
+```
+
+### 调整队列深度
+
+全局默认：
+
+```yaml
+default_qos_depth: 10
+```
+
+单路由覆盖：
+
+```yaml
+qos_depth: 3
+```
+
+高频运动命令可以用较大队列，触发类命令可以用较小队列。
+
+### 收紧未知状态处理
+
+开发阶段建议：
+
+```yaml
+reject_unknown_modes: false
+fallback_mode: track
+```
+
+稳定后可改为：
+
+```yaml
+reject_unknown_modes: true
+fallback_mode: track
+```
+
+## 10. 排错
+
+### switcher 启动失败
+
+检查 launch 是否能找到配置文件：
+
+```bash
+ros2 launch logical_channel_switcher channel_switcher.launch.py
+```
+
+检查 YAML 必填字段：
+
+```bash
+python3 - <<'PY'
+import yaml
+with open('logical_channel_switcher/config/channel_routes.yaml', 'r', encoding='utf-8') as f:
+    print(yaml.safe_load(f).keys())
+PY
+```
+
+必填字段包括：
+
+- `control_topic`
+- `topics[*].name`
+- `topics[*].msg_type`
+- `topics[*].input_topic`
+- `topics[*].outputs`
+
+### 输入有消息，输出没有消息
+
+检查当前状态：
+
+```bash
+ros2 topic echo /placement/channel_state
+```
+
+检查输入 topic：
+
+```bash
+ros2 topic echo /behavior_tree/slave_motion_cmd
+```
+
+检查输出 topic：
+
+```bash
+ros2 topic echo /cmd_vel
+```
+
+检查当前状态是否存在于该路由的 `outputs` 中。
+
+### bridge 没有订阅输出 topic
+
+检查：
+
+```bash
+ros2 topic info /cmd_vel
+```
+
+如果没有 bridge subscriber，检查：
+
+```bash
+grep -n "sub_topic" auto_serial_bridge/config/protocol.yaml
+```
+
+确认存在：
+
+```yaml
+sub_topic: "/cmd_vel"
+```
+
+然后重新编译并 source：
+
+```bash
+colcon build --packages-select auto_serial_bridge --symlink-install
+source install/setup.bash
+```
+
+### 串口打不开
+
+查看设备：
+
+```bash
+ls /dev/ttyACM* /dev/ttyUSB*
+```
+
+查看权限：
+
+```bash
+ls -l /dev/ttyACM0
+```
+
+临时授权：
+
+```bash
+sudo chmod a+rw /dev/ttyACM0
+```
+
+或配置 udev：
+
+```bash
+cd auto_serial_bridge/scripts
+sudo ./auto_udev.sh
+cd ../..
+```
+
+## 11. 建议的端到端小项目
+
+建议新增一个 `placement_loop_demo` 包，用来在真实 BT 和真实 STM 未完成前测试整条链路。
+
+功能：
+
+1. 假 BT 节点按顺序发布状态：`track -> place -> restore`。
+2. 假 BT 节点发布 `/behavior_tree/slave_motion_cmd`。
+3. 假 BT 节点发布 `/behavior_tree/place_trigger`。
+4. 观察节点订阅 `/cmd_vel`、`/slave_place_trigger`、`/slave_restore_cmd_vel`。
+5. 测试每条消息只在正确状态下出现。
+
+通过标准：
+
+```text
+track   : /behavior_tree/slave_motion_cmd -> /cmd_vel
+place   : /behavior_tree/place_trigger    -> /slave_place_trigger
+restore : /behavior_tree/slave_motion_cmd -> /slave_restore_cmd_vel
+```
+
+该小项目可以进一步接入 `auto_serial_bridge` 的 socat 串口环回测试，验证 ROS topic 到串口帧的完整链路。

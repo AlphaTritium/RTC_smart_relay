@@ -1,20 +1,20 @@
-# Route table for the C++ logical channel switcher.
+# C++ 逻辑通道切换器路由表。
 logical_channel_switcher:
-  # BT state socket: publish "track", "place", or "restore".
+  # BT 状态输入口：发布 "track"、"place" 或 "restore"。
   control_topic: /placement/channel_state
   control_type: std_msgs/msg/String
   control_field: data
   initial_mode: track
-  # Default ROS queue depth.
+  # 默认 ROS 队列深度。
   default_qos_depth: 10
-  # Unknown state handling.
+  # 未知状态处理。
   reject_unknown_modes: false
   fallback_mode: track
 
   topics:
-    # input_topic = BT socket. outputs = slave plugs.
+    # input_topic = BT 输入口；outputs = 下位机输出口。
 
-    # Motion commands during track/restore.
+    # track/restore 阶段的运动命令。
     - name: slave_motion_command
       msg_type: geometry_msgs/msg/Twist
       input_topic: /behavior_tree/slave_motion_cmd
@@ -23,7 +23,7 @@ logical_channel_switcher:
         track: /cmd_vel
         restore: /slave_restore_cmd_vel
 
-    # Placement trigger during place.
+    # place 阶段的放置触发命令。
     - name: placement_trigger
       msg_type: std_msgs/msg/Bool
       input_topic: /behavior_tree/place_trigger
@@ -32,7 +32,7 @@ logical_channel_switcher:
         place: /slave_place_trigger
 
   actions:
-    # Placeholder only. Runtime does not proxy actions yet.
+    # 仅占位：当前运行时不转发 action。
     - name: placement_sequence
       action_type: example_interfaces/action/Fibonacci
       source_action: /behavior_tree/placement_sequence

@@ -8,7 +8,7 @@ namespace logical_channel_switcher
 LogicalChannelSwitcher::LogicalChannelSwitcher(const rclcpp::NodeOptions & options)
 : rclcpp::Node("logical_channel_switcher", options)
 {
-  // Load route table.
+  // 加载路由表。
   this->declare_parameter<std::string>("config_file", "");
   const auto config_file = this->get_parameter("config_file").as_string();
   if (config_file.empty()) {
@@ -18,11 +18,11 @@ LogicalChannelSwitcher::LogicalChannelSwitcher(const rclcpp::NodeOptions & optio
   config_ = load_config(config_file);
   active_mode_ = config_.initial_mode;
 
-  // Create ROS sockets.
+  // 创建 ROS 输入口和输出口。
   create_control_subscription();
   create_topic_routes();
 
-  // Show planned action routes. They are not forwarded yet.
+  // 打印 action 占位配置；当前不转发 action。
   log_action_scaffold();
 
   RCLCPP_INFO(
@@ -34,7 +34,7 @@ LogicalChannelSwitcher::LogicalChannelSwitcher(const rclcpp::NodeOptions & optio
 
 void LogicalChannelSwitcher::create_control_subscription()
 {
-  // Control socket: BT publishes the active delivery mode here.
+  // 控制输入口：BT 在这里发布当前模式。
   if (config_.control_type != "std_msgs/msg/String" || config_.control_field != "data") {
     throw std::runtime_error(
       "C++ scaffold currently supports std_msgs/msg/String data as the control socket");
@@ -57,7 +57,7 @@ void LogicalChannelSwitcher::create_topic_routes()
     runtime.config = route_config;
     const auto qos = qos_for_route(route_config);
 
-    // Output plugs: mode -> slave-side topic.
+    // 输出口：模式 -> 下位机侧 topic。
     for (const auto & output : route_config.outputs) {
       runtime.publishers.emplace(
         output.first,
@@ -66,7 +66,7 @@ void LogicalChannelSwitcher::create_topic_routes()
 
     const auto route_index = topic_routes_.size();
 
-    // Input socket: BT command topic for this route.
+    // 输入口：该路由对应的 BT 命令 topic。
     runtime.subscription = this->create_generic_subscription(
       route_config.input_topic,
       route_config.msg_type,
@@ -104,12 +104,12 @@ void LogicalChannelSwitcher::on_control_message(const std_msgs::msg::String & me
 {
   const auto & next_mode = message.data;
 
-  // No work if the mode did not change.
+  // 模式不变时不处理。
   if (next_mode == active_mode_) {
     return;
   }
 
-  // Unknown mode policy: fallback, reject, or accept.
+  // 未知模式策略：回退、拒绝或接受。
   if (!is_known_mode(next_mode)) {
     if (!config_.fallback_mode.empty()) {
       RCLCPP_WARN(
@@ -145,7 +145,7 @@ void LogicalChannelSwitcher::on_routed_message(
   auto & runtime = topic_routes_.at(route_index);
   const auto publisher = runtime.publishers.find(active_mode_);
 
-  // Drop mail with no address for the active mode.
+  // 当前模式没有输出口时丢弃。
   if (publisher == runtime.publishers.end()) {
     if (!runtime.config.drop_unmatched_modes) {
       RCLCPP_DEBUG(
@@ -157,13 +157,13 @@ void LogicalChannelSwitcher::on_routed_message(
     return;
   }
 
-  // Forward serialized bytes. No per-message conversion.
+  // 直接转发序列化数据，不做消息转换。
   publisher->second->publish(*message);
 }
 
 rclcpp::QoS LogicalChannelSwitcher::qos_for_route(const TopicRoute & route) const
 {
-  // Route value wins; otherwise use global default.
+  // 路由配置优先，否则使用全局默认值。
   const auto depth = route.qos_depth > 0 ? route.qos_depth : config_.default_qos_depth;
   return rclcpp::QoS(depth);
 }
@@ -174,7 +174,7 @@ bool LogicalChannelSwitcher::is_known_mode(const std::string & mode) const
     return true;
   }
 
-  // Legal modes are the keys in output maps.
+  // 合法模式来自 outputs 的键。
   for (const auto & route : config_.topics) {
     if (route.outputs.find(mode) != route.outputs.end()) {
       return true;
@@ -184,4 +184,4 @@ bool LogicalChannelSwitcher::is_known_mode(const std::string & mode) const
   return false;
 }
 
-}  // namespace logical_channel_switcher
+}  // 命名空间 logical_channel_switcher

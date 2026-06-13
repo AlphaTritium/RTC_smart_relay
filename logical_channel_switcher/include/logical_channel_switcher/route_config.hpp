@@ -10,23 +10,23 @@ namespace logical_channel_switcher
 
 struct TopicRoute
 {
-  // Stable route name used only for logs and tests.
+  // 路由名：用于日志和测试。
   std::string name;
-  // Runtime ROS type string, for example "geometry_msgs/msg/Twist".
+  // ROS 消息类型，例如 "geometry_msgs/msg/Twist"。
   std::string msg_type;
-  // Socket where the behavior tree, planner, or test driver publishes commands.
+  // BT、规划器或测试节点发布命令的输入 topic。
   std::string input_topic;
-  // Map from logical mode name to the downstream slave-facing ROS topic.
+  // 模式名到下位机侧输出 topic 的映射。
   std::map<std::string, std::string> outputs;
-  // Per-route queue depth. Zero means use SwitcherConfig::default_qos_depth.
+  // 单路由队列深度；0 表示使用全局默认值。
   int qos_depth{0};
-  // True keeps unsupported mode traffic quiet; false logs debug hints.
+  // true 静默丢弃无匹配模式消息；false 打 debug 日志。
   bool drop_unmatched_modes{true};
 };
 
 struct ActionRoute
 {
-  // Scaffold-only metadata for future action forwarding.
+  // action 转发预留元数据。
   std::string name;
   std::string action_type;
   std::string source_action;
@@ -35,29 +35,25 @@ struct ActionRoute
 
 struct SwitcherConfig
 {
-  // Control socket. Currently std_msgs/msg/String.data is intentionally fixed
-  // so the fast command data path can remain generic and serialized.
+  // 控制输入口；当前固定为 std_msgs/msg/String.data。
   std::string control_topic;
   std::string control_type;
   std::string control_field;
-  // Active mode before the first control message arrives.
+  // 第一条控制消息到达前的默认模式。
   std::string initial_mode;
-  // Default queue depth for all subscriptions/publishers unless a route
-  // overrides it.
+  // 默认队列深度；可被单路由覆盖。
   int default_qos_depth{10};
-  // Optional fallback mode. When set, an unknown control mode switches here
-  // instead of being accepted as a free-form mode.
+  // 未知模式回退目标；为空时不回退。
   std::string fallback_mode;
-  // Reject unknown control modes when true. Keep false while the BT contract is
-  // still moving; enable true after integration stabilizes.
+  // true 表示拒绝未知模式。
   bool reject_unknown_modes{false};
   std::vector<TopicRoute> topics;
   std::vector<ActionRoute> actions;
 };
 
-// Load and validate the YAML route file used by the ROS node and by tests.
+// 加载并校验 YAML 路由文件。
 SwitcherConfig load_config(const std::string & path);
 
-}  // namespace logical_channel_switcher
+}  // 命名空间 logical_channel_switcher
 
 #endif  // LOGICAL_CHANNEL_SWITCHER__ROUTE_CONFIG_HPP_

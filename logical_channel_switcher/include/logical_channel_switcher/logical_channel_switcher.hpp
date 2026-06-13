@@ -20,28 +20,28 @@ namespace logical_channel_switcher
 class LogicalChannelSwitcher : public rclcpp::Node
 {
 public:
-  // Loads YAML once at startup, then builds all configured ROS sockets.
+  // 启动时加载 YAML，并创建所有 ROS 输入/输出口。
   explicit LogicalChannelSwitcher(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
 
 private:
   struct TopicRouteRuntime
   {
-    // Parsed YAML for this route plus the live ROS endpoints created from it.
+    // 单条路由的配置和运行时 ROS 端点。
     TopicRoute config;
     std::map<std::string, rclcpp::GenericPublisher::SharedPtr> publishers;
     rclcpp::GenericSubscription::SharedPtr subscription;
   };
 
-  // Startup sequence helpers.
+  // 启动流程。
   void create_control_subscription();
   void create_topic_routes();
   void log_action_scaffold() const;
 
-  // Runtime callbacks.
+  // 运行时回调。
   void on_control_message(const std_msgs::msg::String & message);
   void on_routed_message(std::size_t route_index, std::shared_ptr<rclcpp::SerializedMessage> message);
 
-  // Routing-policy helpers.
+  // 路由策略。
   rclcpp::QoS qos_for_route(const TopicRoute & route) const;
   bool is_known_mode(const std::string & mode) const;
 
@@ -51,6 +51,6 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr control_subscription_;
 };
 
-}  // namespace logical_channel_switcher
+}  // 命名空间 logical_channel_switcher
 
 #endif  // LOGICAL_CHANNEL_SWITCHER__LOGICAL_CHANNEL_SWITCHER_HPP_
