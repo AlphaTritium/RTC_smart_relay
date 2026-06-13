@@ -1,0 +1,9 @@
+.codex/
+.agents/
+.cache/
+.env/
+.git/
+
+build/
+install/
+log/

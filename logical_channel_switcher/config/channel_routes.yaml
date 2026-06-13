@@ -1,0 +1,40 @@
+# Route table for the C++ logical channel switcher.
+logical_channel_switcher:
+  # BT state socket: publish "track", "place", or "restore".
+  control_topic: /placement/channel_state
+  control_type: std_msgs/msg/String
+  control_field: data
+  initial_mode: track
+  # Default ROS queue depth.
+  default_qos_depth: 10
+  # Unknown state handling.
+  reject_unknown_modes: false
+  fallback_mode: track
+
+  topics:
+    # input_topic = BT socket. outputs = slave plugs.
+
+    # Motion commands during track/restore.
+    - name: slave_motion_command
+      msg_type: geometry_msgs/msg/Twist
+      input_topic: /behavior_tree/slave_motion_cmd
+      qos_depth: 10
+      outputs:
+        track: /cmd_vel
+        restore: /slave_restore_cmd_vel
+
+    # Placement trigger during place.
+    - name: placement_trigger
+      msg_type: std_msgs/msg/Bool
+      input_topic: /behavior_tree/place_trigger
+      qos_depth: 3
+      outputs:
+        place: /slave_place_trigger
+
+  actions:
+    # Placeholder only. Runtime does not proxy actions yet.
+    - name: placement_sequence
+      action_type: example_interfaces/action/Fibonacci
+      source_action: /behavior_tree/placement_sequence
+      targets:
+        place: /slave_placement_sequence
