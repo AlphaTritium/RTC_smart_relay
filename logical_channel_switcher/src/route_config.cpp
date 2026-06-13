@@ -61,6 +61,36 @@ int optional_positive_int(const YAML::Node & node, const std::string & key, cons
   return value;
 }
 
+ControlInput parse_control_input(const YAML::Node & node)
+{
+  // 一个控制变量。当前只读取 std_msgs/msg/String.data。
+  if (!node.IsMap()) {
+    throw std::runtime_error("control input entries must be maps");
+  }
+
+  ControlInput input;
+  input.name = require_string(node, "name");
+  input.topic = require_string(node, "topic");
+  input.type = node["type"] ? node["type"].as<std::string>() : "std_msgs/msg/String";
+  input.field = node["field"] ? node["field"].as<std::string>() : "data";
+  input.initial_value = node["initial_value"] ? node["initial_value"].as<std::string>() : "";
+  return input;
+}
+
+ModeRule parse_mode_rule(const YAML::Node & node)
+{
+  // 所有 when 条件相等时，输出 mode。
+  if (!node.IsMap()) {
+    throw std::runtime_error("mode rule entries must be maps");
+  }
+
+  ModeRule rule;
+  rule.name = require_string(node, "name");
+  rule.mode = require_string(node, "mode");
+  rule.when = require_string_map(node, "when");
+  return rule;
+}
+
 TopicRoute parse_topic_route(const YAML::Node & node)
 {
   // 一个输入口，加一组 模式 -> 输出口。
@@ -109,7 +139,8 @@ SwitcherConfig load_config(const std::string & path)
   }
 
   SwitcherConfig config;
-  config.control_topic = require_string(root, "control_topic");
+  config.control_topic = root["control_topic"] ?
+    root["control_topic"].as<std::string>() : "";
   config.control_type = root["control_type"] ?
     root["control_type"].as<std::string>() : "std_msgs/msg/String";
   config.control_field = root["control_field"] ?
@@ -121,6 +152,39 @@ SwitcherConfig load_config(const std::string & path)
     root["fallback_mode"].as<std::string>() : "";
   config.reject_unknown_modes = root["reject_unknown_modes"] ?
     root["reject_unknown_modes"].as<bool>() : false;
+
+  const YAML::Node control_inputs = root["control_inputs"];
+  if (control_inputs) {
+    if (!control_inputs.IsSequence()) {
+      throw std::runtime_error("control_inputs must be a sequence");
+    }
+    for (const auto & input : control_inputs) {
+      config.control_inputs.push_back(parse_control_input(input));
+    }
+  }
+
+  if (config.control_inputs.empty()) {
+    if (config.control_topic.empty()) {
+      throw std::runtime_error("missing required field: control_topic");
+    }
+    ControlInput mode_input;
+    mode_input.name = "mode";
+    mode_input.topic = config.control_topic;
+    mode_input.type = config.control_type;
+    mode_input.field = config.control_field;
+    mode_input.initial_value = config.initial_mode;
+    config.control_inputs.push_back(mode_input);
+  }
+
+  const YAML::Node mode_rules = root["mode_rules"];
+  if (mode_rules) {
+    if (!mode_rules.IsSequence()) {
+      throw std::runtime_error("mode_rules must be a sequence");
+    }
+    for (const auto & rule : mode_rules) {
+      config.mode_rules.push_back(parse_mode_rule(rule));
+    }
+  }
 
   const YAML::Node topics = root["topics"];
   if (topics) {

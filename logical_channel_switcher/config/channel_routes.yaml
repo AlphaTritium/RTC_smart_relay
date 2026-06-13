@@ -11,6 +11,43 @@ logical_channel_switcher:
   reject_unknown_modes: false
   fallback_mode: track
 
+  # 多变量控制输入。当前每个变量读取 std_msgs/msg/String.data。
+  # 如果不需要多变量，保留上面的 control_topic 即可。
+  control_inputs:
+    - name: task_state
+      topic: /placement/channel_state
+      type: std_msgs/msg/String
+      field: data
+      initial_value: track
+    - name: safety_state
+      topic: /placement/safety_state
+      type: std_msgs/msg/String
+      field: data
+      initial_value: ok
+
+  # 多变量规则：when 中所有变量匹配时，切换到 mode。
+  # 复杂数值判断请在 BT/决策节点中编码，再发布简化后的字符串状态。
+  mode_rules:
+    - name: safety_stop
+      mode: stop
+      when:
+        safety_state: stop
+    - name: track_when_safe
+      mode: track
+      when:
+        task_state: track
+        safety_state: ok
+    - name: place_when_safe
+      mode: place
+      when:
+        task_state: place
+        safety_state: ok
+    - name: restore_when_safe
+      mode: restore
+      when:
+        task_state: restore
+        safety_state: ok
+
   topics:
     # input_topic = BT 输入口；outputs = 下位机输出口。
 
@@ -22,6 +59,7 @@ logical_channel_switcher:
       outputs:
         track: /cmd_vel
         restore: /slave_restore_cmd_vel
+        stop: /slave_stop_cmd_vel
 
     # place 阶段的放置触发命令。
     - name: placement_trigger

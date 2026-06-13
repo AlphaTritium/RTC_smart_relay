@@ -32,23 +32,32 @@ private:
     rclcpp::GenericSubscription::SharedPtr subscription;
   };
 
+  struct ControlInputRuntime
+  {
+    ControlInput config;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr subscription;
+  };
+
   // 启动流程。
-  void create_control_subscription();
+  void create_control_subscriptions();
   void create_topic_routes();
   void log_action_scaffold() const;
 
   // 运行时回调。
-  void on_control_message(const std_msgs::msg::String & message);
+  void on_control_message(const std::string & input_name, const std_msgs::msg::String & message);
   void on_routed_message(std::size_t route_index, std::shared_ptr<rclcpp::SerializedMessage> message);
 
   // 路由策略。
+  void update_active_mode_from_controls();
+  std::string resolve_mode_from_rules() const;
   rclcpp::QoS qos_for_route(const TopicRoute & route) const;
   bool is_known_mode(const std::string & mode) const;
 
   SwitcherConfig config_;
   std::string active_mode_;
+  std::map<std::string, std::string> control_values_;
+  std::vector<ControlInputRuntime> control_inputs_;
   std::vector<TopicRouteRuntime> topic_routes_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr control_subscription_;
 };
 
 }  // 命名空间 logical_channel_switcher

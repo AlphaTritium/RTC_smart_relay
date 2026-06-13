@@ -19,7 +19,7 @@ LogicalChannelSwitcher::LogicalChannelSwitcher(const rclcpp::NodeOptions & optio
   active_mode_ = config_.initial_mode;
 
   // 创建 ROS 输入口和输出口。
-  create_control_subscription();
+  create_control_subscriptions();
   create_topic_routes();
 
   // 打印 action 占位配置；当前不转发 action。
@@ -32,20 +32,39 @@ LogicalChannelSwitcher::LogicalChannelSwitcher(const rclcpp::NodeOptions & optio
     active_mode_.c_str());
 }
 
-void LogicalChannelSwitcher::create_control_subscription()
+void LogicalChannelSwitcher::create_control_subscriptions()
 {
-  // 控制输入口：BT 在这里发布当前模式。
-  if (config_.control_type != "std_msgs/msg/String" || config_.control_field != "data") {
-    throw std::runtime_error(
-      "C++ scaffold currently supports std_msgs/msg/String data as the control socket");
+  control_inputs_.reserve(config_.control_inputs.size());
+
+  for (const auto & input_config : config_.control_inputs) {
+    // 控制输入口：BT 在这里发布状态变量。
+    if (input_config.type != "std_msgs/msg/String" || input_config.field != "data") {
+      throw std::runtime_error(
+        "C++ scaffold currently supports std_msgs/msg/String data as control inputs");
+    }
+
+    control_values_[input_config.name] = input_config.initial_value;
+
+    ControlInputRuntime runtime;
+    runtime.config = input_config;
+    runtime.subscription = this->create_subscription<std_msgs::msg::String>(
+      input_config.topic,
+      rclcpp::QoS(config_.default_qos_depth),
+      [this, input_name = input_config.name](const std_msgs::msg::String & message) {
+        on_control_message(input_name, message);
+      });
+
+    RCLCPP_INFO(
+      get_logger(),
+      "control input '%s': topic=%s initial=%s",
+      input_config.name.c_str(),
+      input_config.topic.c_str(),
+      input_config.initial_value.c_str());
+
+    control_inputs_.push_back(std::move(runtime));
   }
 
-  control_subscription_ = this->create_subscription<std_msgs::msg::String>(
-    config_.control_topic,
-    rclcpp::QoS(config_.default_qos_depth),
-    [this](const std_msgs::msg::String & message) {
-      on_control_message(message);
-    });
+  update_active_mode_from_controls();
 }
 
 void LogicalChannelSwitcher::create_topic_routes()
@@ -100,10 +119,17 @@ void LogicalChannelSwitcher::log_action_scaffold() const
   }
 }
 
-void LogicalChannelSwitcher::on_control_message(const std_msgs::msg::String & message)
+void LogicalChannelSwitcher::on_control_message(
+  const std::string & input_name,
+  const std_msgs::msg::String & message)
 {
-  const auto & next_mode = message.data;
+  control_values_[input_name] = message.data;
+  update_active_mode_from_controls();
+}
 
+void LogicalChannelSwitcher::update_active_mode_from_controls()
+{
+  const auto next_mode = resolve_mode_from_rules();
   // 模式不变时不处理。
   if (next_mode == active_mode_) {
     return;
@@ -136,6 +162,30 @@ void LogicalChannelSwitcher::on_control_message(const std_msgs::msg::String & me
     active_mode_.c_str(),
     next_mode.c_str());
   active_mode_ = next_mode;
+}
+
+std::string LogicalChannelSwitcher::resolve_mode_from_rules() const
+{
+  if (config_.mode_rules.empty()) {
+    const auto mode = control_values_.find("mode");
+    return mode == control_values_.end() ? config_.initial_mode : mode->second;
+  }
+
+  for (const auto & rule : config_.mode_rules) {
+    bool matched = true;
+    for (const auto & condition : rule.when) {
+      const auto current = control_values_.find(condition.first);
+      if (current == control_values_.end() || current->second != condition.second) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return rule.mode;
+    }
+  }
+
+  return config_.fallback_mode.empty() ? active_mode_ : config_.fallback_mode;
 }
 
 void LogicalChannelSwitcher::on_routed_message(

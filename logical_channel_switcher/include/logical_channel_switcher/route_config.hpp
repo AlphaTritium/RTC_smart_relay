@@ -8,6 +8,28 @@
 namespace logical_channel_switcher
 {
 
+struct ControlInput
+{
+  // 控制变量名，用于 mode_rules.when。
+  std::string name;
+  // 控制变量 topic；当前固定为 std_msgs/msg/String.data。
+  std::string topic;
+  std::string type;
+  std::string field;
+  // 未收到第一条消息前的变量值。
+  std::string initial_value;
+};
+
+struct ModeRule
+{
+  // 规则名：用于日志和测试。
+  std::string name;
+  // 所有条件都匹配时切换到该模式。
+  std::string mode;
+  // 变量名 -> 期望值。当前只支持字符串相等。
+  std::map<std::string, std::string> when;
+};
+
 struct TopicRoute
 {
   // 路由名：用于日志和测试。
@@ -35,7 +57,7 @@ struct ActionRoute
 
 struct SwitcherConfig
 {
-  // 控制输入口；当前固定为 std_msgs/msg/String.data。
+  // 旧版单控制输入口；保留用于兼容老配置。
   std::string control_topic;
   std::string control_type;
   std::string control_field;
@@ -47,6 +69,10 @@ struct SwitcherConfig
   std::string fallback_mode;
   // true 表示拒绝未知模式。
   bool reject_unknown_modes{false};
+  // 多控制变量输入。为空时由旧版 control_topic 自动生成一个 mode 变量。
+  std::vector<ControlInput> control_inputs;
+  // 多变量模式规则。为空时直接用 mode 变量作为 active_mode。
+  std::vector<ModeRule> mode_rules;
   std::vector<TopicRoute> topics;
   std::vector<ActionRoute> actions;
 };

@@ -6,6 +6,12 @@
 
 ## 项目简介
 
+一句话定义：
+
+```text
+根据一个或多个状态值，决定多个 ROS topic 的流向。
+```
+
 `logical_channel_switcher` 是一个 C++ ROS2 逻辑通道切换节点。
 
 它像一个“智能继电器”：
@@ -54,6 +60,11 @@ logical_channel_switcher/
     └── test_route_config.cpp        # 配置解析测试
 ```
 
+## 相关文档
+
+- [FAQ.md](/home/rc3/Desktop/kfs_placement_comm/logical_channel_switcher/FAQ.md)：回答 topic/action、初始值、多变量条件、复杂条件硬编码、bridge 连接等问题。
+- [TODO.md](/home/rc3/Desktop/kfs_placement_comm/logical_channel_switcher/TODO.md)：从依赖安装、输入/输出/规则定义、USB 固定、编译启动到测试的执行清单。
+
 ## 1. 安装依赖
 
 在 Ubuntu 22.04 / ROS2 Humble 下执行：
@@ -80,7 +91,7 @@ ros2 --help
 nano logical_channel_switcher/config/channel_routes.yaml
 ```
 
-默认配置包含三类状态：
+默认配置包含四类输出模式：
 
 ```yaml
 initial_mode: track
@@ -89,8 +100,11 @@ initial_mode: track
 - `track`：连续发送运动命令。
 - `place`：触发放置动作。
 - `restore`：放置后恢复初始状态。
+- `stop`：安全停止或阻断运动。
 
-控制输入口：
+### 2.1 单变量控制
+
+最简单用法是只用一个控制 topic：
 
 ```yaml
 control_topic: /placement/channel_state
@@ -106,6 +120,243 @@ ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: place}" --on
 ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: restore}" --once
 ```
 
+### 2.2 多变量控制
+
+需要根据多个变量组合控制流向时，使用 `control_inputs` 和 `mode_rules`。
+
+示例：
+
+```yaml
+control_inputs:
+  - name: task_state
+    topic: /placement/channel_state
+    type: std_msgs/msg/String
+    field: data
+    initial_value: track
+  - name: safety_state
+    topic: /placement/safety_state
+    type: std_msgs/msg/String
+    field: data
+    initial_value: ok
+
+mode_rules:
+  - name: safety_stop
+    mode: stop
+    when:
+      safety_state: stop
+  - name: track_when_safe
+    mode: track
+    when:
+      task_state: track
+      safety_state: ok
+```
+
+含义：
+
+- 节点同时监听 `/placement/channel_state` 和 `/placement/safety_state`。
+- 当 `safety_state == stop` 时，当前模式变成 `stop`。
+- 当 `task_state == track` 且 `safety_state == ok` 时，当前模式变成 `track`。
+- `when` 中所有条件都满足，规则才匹配。
+- 规则按 YAML 顺序检查，先匹配的规则生效。
+
+手动测试：
+
+```bash
+ros2 topic pub /placement/safety_state std_msgs/msg/String "{data: ok}" --once
+ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: track}" --once
+```
+
+触发停止：
+
+```bash
+ros2 topic pub /placement/safety_state std_msgs/msg/String "{data: stop}" --once
+```
+
+当前内置规则只支持字符串相等判断。如果需要判断数值大小、多个传感器阈值、超时、滤波、优先级抢占等复杂条件，需要在 BT / 决策节点里写代码，把判断结果转换成简单字符串状态，再发布给 switcher。
+
+### 2.3 条件在代码哪里
+
+如果你要给别人讲代码，按这个顺序讲：
+
+1. 配置结构在：
+
+   ```text
+   include/logical_channel_switcher/route_config.hpp
+   ```
+
+   关键结构体：
+
+   ```cpp
+   struct ControlInput
+   struct ModeRule
+   struct TopicRoute
+   struct SwitcherConfig
+   ```
+
+   对应关系：
+
+   ```text
+   ControlInput = 一个控制变量，例如 task_state / safety_state
+   ModeRule     = 一条条件规则，例如 safety_state == stop
+   TopicRoute   = 一条数据转发路线，例如 Twist 输入转到 /cmd_vel
+   ```
+
+2. YAML 解析在：
+
+   ```text
+   src/route_config.cpp
+   ```
+
+   关键函数：
+
+   ```cpp
+   parse_control_input()
+   parse_mode_rule()
+   parse_topic_route()
+   load_config()
+   ```
+
+   其中：
+
+   ```text
+   parse_control_input() 读取 control_inputs
+   parse_mode_rule()     读取 mode_rules
+   parse_topic_route()   读取 topics
+   load_config()         把整个 YAML 变成 SwitcherConfig
+   ```
+
+3. 控制变量监听在：
+
+   ```text
+   src/logical_channel_switcher.cpp
+   ```
+
+   关键函数：
+
+   ```cpp
+   create_control_subscriptions()
+   on_control_message()
+   ```
+
+   其中：
+
+   ```text
+   create_control_subscriptions() 为每个 control_inputs 创建 ROS 订阅
+   on_control_message() 收到控制变量后更新 control_values_
+   ```
+
+4. 条件判断在：
+
+   ```cpp
+   resolve_mode_from_rules()
+   ```
+
+   当前判断逻辑是：
+
+   ```text
+   遍历 mode_rules
+   对每条 rule 检查 when 中所有变量
+   全部相等 -> 返回该 rule.mode
+   没有匹配 -> fallback_mode 或保持当前模式
+   ```
+
+   等价伪代码：
+
+   ```cpp
+   for rule in mode_rules:
+     matched = true
+     for condition in rule.when:
+       if control_values[condition.name] != condition.expected:
+         matched = false
+     if matched:
+       return rule.mode
+   ```
+
+5. 数据转发在：
+
+   ```cpp
+   on_routed_message()
+   ```
+
+   当前转发逻辑是：
+
+   ```text
+   收到 input_topic 消息
+   查 active_mode_ 在 outputs 中有没有输出 topic
+   有 -> 转发
+   没有 -> 丢弃
+   ```
+
+### 2.4 什么时候需要手写条件代码
+
+YAML 规则适合写这种条件：
+
+```text
+task_state == track
+safety_state == ok
+target_state == reached
+```
+
+也就是：
+
+```yaml
+when:
+  task_state: track
+  safety_state: ok
+```
+
+如果条件是下面这些，就需要用户在 BT / 决策节点里手写代码：
+
+```text
+distance < 0.05
+abs(error_x) < threshold
+连续 10 帧识别成功
+3 秒内没有收到目标
+多个传感器加权投票
+根据模型输出动态选择任务
+```
+
+推荐做法：
+
+1. 在 BT / 决策节点里写复杂判断。
+2. 判断完成后发布简单字符串：
+
+   ```bash
+   ros2 topic pub /placement/target_state std_msgs/msg/String "{data: reached}" --once
+   ```
+
+3. switcher 只做组合路由：
+
+   ```yaml
+   mode_rules:
+     - name: place_when_ready
+       mode: place
+       when:
+         task_state: place
+         target_state: reached
+         safety_state: ok
+   ```
+
+如果必须把复杂判断硬编码进 switcher，可以改这里：
+
+```text
+src/logical_channel_switcher.cpp
+```
+
+优先改：
+
+```cpp
+resolve_mode_from_rules()
+```
+
+例如你想支持 `>`、`<`、`!=` 这种操作符，就需要：
+
+1. 在 `route_config.hpp` 里扩展 `ModeRule` 的字段。
+2. 在 `route_config.cpp` 里解析新字段。
+3. 在 `resolve_mode_from_rules()` 里实现新比较逻辑。
+
+但建议只在条件非常稳定、多个项目都会复用时才这样做。否则复杂条件放在 BT / 决策节点里更清楚。
+
 运动命令路由：
 
 ```yaml
@@ -115,6 +366,7 @@ ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: restore}" --
   outputs:
     track: /cmd_vel
     restore: /slave_restore_cmd_vel
+    stop: /slave_stop_cmd_vel
 ```
 
 含义：
@@ -122,6 +374,7 @@ ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: restore}" --
 - BT 向 `/behavior_tree/slave_motion_cmd` 发布 `Twist`。
 - 当前模式是 `track` 时，转发到 `/cmd_vel`。
 - 当前模式是 `restore` 时，转发到 `/slave_restore_cmd_vel`。
+- 当前模式是 `stop` 时，转发到 `/slave_stop_cmd_vel`。
 - 当前模式是 `place` 时，该路由没有输出，消息被丢弃。
 
 放置触发路由：
@@ -247,6 +500,16 @@ messages:
     ros_msg: "std_msgs/msg/Bool"
     fields:
       - { proto: "place", type: "u8", ros: "data" }
+
+  - name: "StopCmdVel"
+    id: 0x04
+    direction: "tx"
+    sub_topic: "/slave_stop_cmd_vel"
+    ros_msg: "geometry_msgs/msg/Twist"
+    fields:
+      - { proto: "linear_x",  type: "f32", ros: "linear.x" }
+      - { proto: "linear_y",  type: "f32", ros: "linear.y" }
+      - { proto: "angular_z", type: "f32", ros: "angular.z" }
 ```
 
 注意：
@@ -354,6 +617,20 @@ ros2 topic pub /behavior_tree/slave_motion_cmd geometry_msgs/msg/Twist \
 "{linear: {x: -0.1, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}" --once
 ```
 
+测试 `stop`：
+
+```bash
+ros2 topic echo /slave_stop_cmd_vel
+```
+
+另一个终端执行：
+
+```bash
+ros2 topic pub /placement/safety_state std_msgs/msg/String "{data: stop}" --once
+ros2 topic pub /behavior_tree/slave_motion_cmd geometry_msgs/msg/Twist \
+"{linear: {x: 0.0, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}" --once
+```
+
 ## 7. 确认 bridge 已接上
 
 查看 `/cmd_vel` 的发布者和订阅者：
@@ -450,11 +727,76 @@ outputs:
   fine_adjust: /fine_adjust_cmd_vel
 ```
 
-运行时发布同名状态：
+如果使用单变量控制，运行时发布同名状态：
 
 ```bash
 ros2 topic pub /placement/channel_state std_msgs/msg/String "{data: fine_adjust}" --once
 ```
+
+如果使用多变量控制，还要新增一条 `mode_rules`：
+
+```yaml
+mode_rules:
+  - name: fine_adjust_when_safe
+    mode: fine_adjust
+    when:
+      task_state: fine_adjust
+      safety_state: ok
+```
+
+### 添加新的控制变量
+
+新增一个控制输入：
+
+```yaml
+control_inputs:
+  - name: target_state
+    topic: /placement/target_state
+    type: std_msgs/msg/String
+    field: data
+    initial_value: searching
+```
+
+在规则里使用它：
+
+```yaml
+mode_rules:
+  - name: place_when_target_ready
+    mode: place
+    when:
+      task_state: place
+      target_state: reached
+      safety_state: ok
+```
+
+发布测试：
+
+```bash
+ros2 topic pub /placement/target_state std_msgs/msg/String "{data: reached}" --once
+```
+
+### 需要自己写代码的条件
+
+switcher 内置条件只做字符串相等：
+
+```text
+变量 == 期望字符串
+```
+
+下面这些条件不要写在 switcher 里，建议写在 BT / 决策节点里：
+
+- `x > 0.5`
+- `abs(error) < threshold`
+- 连续 N 帧满足条件
+- 超时判断
+- 多传感器融合
+- 根据算法输出动态选择状态
+
+做法：
+
+1. 在 BT / 决策节点里写复杂判断。
+2. 输出简单状态字符串，例如 `target_reached`、`unsafe`、`fine_adjust`。
+3. switcher 只根据这些字符串做路由。
 
 ### 调整队列深度
 
@@ -602,7 +944,7 @@ cd ../..
 1. 假 BT 节点按顺序发布状态：`track -> place -> restore`。
 2. 假 BT 节点发布 `/behavior_tree/slave_motion_cmd`。
 3. 假 BT 节点发布 `/behavior_tree/place_trigger`。
-4. 观察节点订阅 `/cmd_vel`、`/slave_place_trigger`、`/slave_restore_cmd_vel`。
+4. 观察节点订阅 `/cmd_vel`、`/slave_place_trigger`、`/slave_restore_cmd_vel`、`/slave_stop_cmd_vel`。
 5. 测试每条消息只在正确状态下出现。
 
 通过标准：
@@ -611,6 +953,7 @@ cd ../..
 track   : /behavior_tree/slave_motion_cmd -> /cmd_vel
 place   : /behavior_tree/place_trigger    -> /slave_place_trigger
 restore : /behavior_tree/slave_motion_cmd -> /slave_restore_cmd_vel
+stop    : /behavior_tree/slave_motion_cmd -> /slave_stop_cmd_vel
 ```
 
 该小项目可以进一步接入 `auto_serial_bridge` 的 socat 串口环回测试，验证 ROS topic 到串口帧的完整链路。
